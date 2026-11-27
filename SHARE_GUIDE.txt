@@ -1,0 +1,33 @@
+CAT HELPER - a calm desktop cat that looks after you
+=====================================================
+
+HOW TO START
+  Double-click CatHelper.exe. Nothing to install.
+  (It takes a few seconds the first time.)
+
+  If Windows shows "Windows protected your PC", click "More info" and then "Run anyway".
+  This appears because the app isn't from the Microsoft Store and has no paid publisher
+  certificate. It doesn't mean anything is wrong.
+
+WHAT IT DOES
+  - Mochi the cat walks on your taskbar, climbs on top of open windows, hops across
+    desktop icons, naps, grooms and stretches.
+  - Click her or wiggle the mouse over her to pet her (she purrs). Drag her anywhere.
+    Double-click for zoomies.
+  - She notices when you're working too hard: long stretches without a break, nonstop
+    typing and clicking, lots of switching between apps, or working late. When that
+    happens she gently invites you to rest. She only looks at timing, never at what you
+    type or what's on your screen, and nothing is saved.
+  - Regular relax check-ins: click her bubble and she curls up and breathes with you
+    (in 4s, hold 2s, out 6s).
+  - Reminders to drink water, rest your eyes and stretch.
+
+MENU
+  Right-click the cat, or the cat icon near the clock, to open the menu:
+  Relax mode, How am I doing?, Relax check-ins, Reminders, Mute, Pause, Size, Fur colour,
+  Hide, Start with Windows, Quit.
+
+TO STOP IT
+  Right-click the cat and choose Quit.
+
+Your settings are kept in %APPDATA%\CatHelper
