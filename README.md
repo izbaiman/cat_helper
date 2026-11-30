@@ -80,7 +80,7 @@ different Python, install it with:
 pip install -r CAT_HELPER\requirements.txt
 ```
 
-Only one cat runs at a time. Starting it again while it's running does nothing.
+Starting it again adds another cat (up to four).
 
 ---
 
@@ -133,7 +133,7 @@ press `Win + R`, type `shell:startup`, press Enter, and put a shortcut to
 ## Good to know
 
 - She uses very little CPU: about 5–7% of one core, including checking where your windows are about 8 times a second. When she's hidden she does almost nothing.
-- She stays on the main monitor. Windows on a second monitor aren't climbed.
+- She uses all your monitors and climbs windows on any of them.
 - If she's in the way of a full-screen video or game, left-click the tray icon to hide her.
 - To stop her from PyCharm, press the red ■ Stop button. You can also use **Quit** in the menu.
 
@@ -149,3 +149,63 @@ press `Win + R`, type `shell:startup`, press Enter, and put a shortcut to
 | `requirements.txt` | The one library it needs (PySide6) |
 | `sounds/` | Purr / meow / chime, generated automatically on first run |
 | `settings.json` | Your saved menu choices (created automatically) |
+
+---
+
+## More than one screen
+
+She walks, climbs and naps on every monitor. Now and then she runs to the edge of one and leaps to
+the next. You can also drag or throw her across, let her chase your mouse over, or right-click >
+**Go to the other screen**.
+
+## Playing and fighting with other pets
+
+When **Zombie Helper** is running too, the two notice each other. Every few minutes, if both are free, they meet up to:
+
+- **dance** - hop together, then take turns
+- **play tag** - and swap who chases halfway
+- **fight** - swipes, stars, a dust cloud, and a random winner; then they make up
+
+You can also run up to four of the same pet: start the app again, or right-click > **Friends** > **Add another cat**.
+Each copy has its own name, look and settings (`settings_2.json`...). Extra copies start with reminders,
+relax check-ins and tiredness sensing off, so you aren't reminded several times.
+
+Right-click > **Friends** to start one yourself, or untick **Play with other pets** to switch it off.
+They never do this while you use a full-screen app, during Relax mode, or when paused.
+The apps find each other through a small file in this computer's temp folder. Nothing goes over the network.
+
+`friends.py` holds all of this. It is needed next to `cat.py`, and the copies in both folders must stay identical.
+
+---
+
+## On a Mac 🍎
+
+The same `cat.py` runs on macOS too.
+
+**Run it from the code:** copy this folder to the Mac and double-click **`Start Cat Helper.command`**.
+The first run sets up its own Python environment, which takes a minute or two. You need Python 3
+from [python.org](https://www.python.org/downloads/macos/).
+
+**Mac app built on Windows (no Mac needed):** run `python CAT_HELPER/build_mac_app.py`. It writes
+**`dist\CatHelper-mac.zip`** (a few hundred KB) with `CatHelper.app` inside. It works on Apple Silicon and Intel Macs,
+but the Mac needs [Python 3](https://www.python.org/downloads/macos/): the first time it opens, it downloads
+what it needs into `~/Library/Application Support/CatHelper` (internet, about a minute). After that it opens instantly.
+
+**Fully self-contained Mac app (Python built in):** on the Mac, double-click **`Build Mac App.command`**. It writes
+`dist/CatHelper.app` and **`dist/CatHelper-mac.zip`**. Send the zip to other Mac users, together with
+`SHARE_GUIDE_MAC.txt`, which goes inside the zip. A Mac app can only be built on a Mac, just like the
+Windows `.exe` can only be built on Windows.
+
+- If double-clicking a `.command` file does nothing or says it isn't allowed (copying from Windows can
+  remove the "executable" flag), open Terminal in this folder and run `bash "Build Mac App.command"`.
+- The app is built for the kind of Mac you build it on: Apple Silicon (M1 and newer) or Intel.
+- It isn't signed with a paid Apple developer certificate. The first time, people **right-click →
+  Open**, or go to **System Settings → Privacy & Security → Open Anyway**.
+
+**Differences on a Mac:**
+- The icon lives in the **menu bar** at the top of the screen, not the Dock. Clicking it opens the menu.
+- Open the menu by right-clicking her, with a two-finger click, or with Control-click.
+- She walks just above the Dock and climbs your open windows. She **can't hop on Finder desktop icons**,
+  because macOS doesn't tell other apps where those are.
+- **Start at login** (instead of "Start with Windows") adds her to `~/Library/LaunchAgents`.
+- Settings and sounds live in `~/Library/Application Support/CatHelper` for the built app.

@@ -22,6 +22,12 @@ WHAT IT DOES
     (in 4s, hold 2s, out 6s).
   - Reminders to drink water, rest your eyes and stretch.
 
+SCREENS AND FRIENDS
+  She uses all your monitors. If you also run Zombie Helper, the two dance, play tag and
+  have cartoon fights together. Menu > Friends starts one or turns it off.
+  Want more? To get up to four of the same pet, start the app again, or use
+  Menu > Friends > Add another cat.
+
 MENU
   Right-click the cat, or the cat icon near the clock, to open the menu:
   Relax mode, How am I doing?, Relax check-ins, Reminders, Mute, Pause, Size, Fur colour,

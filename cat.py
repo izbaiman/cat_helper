@@ -28,24 +28,37 @@ except ImportError:
     print("PySide6 is missing. Install it with:\n    pip install PySide6-Essentials")
     sys.exit(1)
 
+import friends
+from friends import Friends, all_screens, screen_at, neighbour
+
 try:
     import winsound
 except ImportError:          # not on Windows - just stay silent
     winsound = None
 
+MAC = sys.platform == "darwin"
+UI_FONT = "Helvetica Neue" if MAC else "Segoe UI"
 FROZEN = getattr(sys, "frozen", False)          # True when running as CatHelper.exe
 HERE = Path(__file__).resolve().parent
 # The .exe can live anywhere (Downloads, Desktop...), so it keeps its files in %APPDATA%\CatHelper
-DATA_DIR = (Path(os.environ.get("APPDATA", Path.home())) / "CatHelper") if FROZEN else HERE
+if MAC:
+    _APPDATA = Path.home() / "Library" / "Application Support"
+else:
+    _APPDATA = Path(os.environ.get("APPDATA", Path.home()))
+DATA_DIR = (_APPDATA / "CatHelper") if FROZEN else HERE
+if os.environ.get("CATHELPER_DATA"):          # set by the Mac .app launcher (the bundle may be read-only)
+    DATA_DIR = Path(os.environ["CATHELPER_DATA"])
 SETTINGS_FILE = DATA_DIR / "settings.json"
 SOUND_DIR = DATA_DIR / "sounds"
-CAT_NAME = "Mochi"
+NAMES = ["Mochi", "Biscuit", "Pepper", "Mittens"]      # one per copy running at the same time
+CAT_NAME = NAMES[0]
 
 DEFAULT_SETTINGS = {
     "muted": False,
     "reminder_minutes": 30,
     "relax_minutes": 45,
     "wellbeing": True,
+    "friends": True,
     "size": 1.0,
     "coat": "ginger",
     "greeted": False,
@@ -101,6 +114,30 @@ def breath_phase(t):
 
 
 # --------------------------------------------------------------------------- settings
+def use_copy(n):
+    """Become copy number n (0 = the first one): own name, own settings file."""
+    global CAT_NAME, SETTINGS_FILE
+    CAT_NAME = NAMES[n]
+    if n:
+        SETTINGS_FILE = DATA_DIR / f"settings_{n + 1}.json"
+        # a different look, and quiet: one pet reminding you is enough (can be turned on in its menu)
+        DEFAULT_SETTINGS.update(coat=list(COATS)[n % len(COATS)], reminder_minutes=0, relax_minutes=0, wellbeing=False)
+
+
+def start_another():
+    """Start one more copy of this app."""
+    import subprocess
+    env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")     # the new copy must unpack itself afresh
+    if MAC and os.environ.get("CATHELPER_BUNDLE"):
+        cmd = ["/usr/bin/open", "-n", os.environ["CATHELPER_BUNDLE"]]
+    elif FROZEN:
+        cmd = [sys.executable]
+    else:
+        cmd = [sys.executable, str(HERE / "cat.py")]
+    subprocess.Popen(cmd, env=env, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def load_settings():
     s = dict(DEFAULT_SETTINGS)
     try:
@@ -135,7 +172,20 @@ def startup_command():
     return f'"{exe}" "{HERE / "cat.py"}"'
 
 
+LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.cathelper.plist"
+
+
+def startup_args():
+    if os.environ.get("CATHELPER_BUNDLE"):       # running from the Mac .app
+        return ["/usr/bin/open", os.environ["CATHELPER_BUNDLE"]]
+    if FROZEN:
+        return [sys.executable]
+    return [sys.executable, str(HERE / "cat.py")]
+
+
 def startup_enabled():
+    if MAC:
+        return LAUNCH_AGENT.exists()
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -146,6 +196,20 @@ def startup_enabled():
 
 
 def set_startup(on):
+    if MAC:
+        try:
+            import plistlib
+            if on:
+                LAUNCH_AGENT.parent.mkdir(parents=True, exist_ok=True)
+                LAUNCH_AGENT.write_bytes(plistlib.dumps(dict(Label="com.cathelper",
+                                                             ProgramArguments=startup_args(),
+                                                             RunAtLoad=True)))
+            elif LAUNCH_AGENT.exists():
+                LAUNCH_AGENT.unlink()
+            return True
+        except Exception as e:
+            print("Could not change startup setting:", e)
+            return False
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
@@ -222,6 +286,7 @@ class Sounds:
     def __init__(self):
         self.muted = False
         self.files = {}
+        self.proc = None
         try:
             SOUND_DIR.mkdir(parents=True, exist_ok=True)
             for name, fn, peak in (("purr", _purr, 0.45), ("mew", _mew, 0.30), ("chime", _chime, 0.25)):
@@ -233,11 +298,26 @@ class Sounds:
             print("Sounds disabled:", e)
 
     def play(self, name):
-        if self.muted or winsound is None or name not in self.files:
+        if self.muted or name not in self.files:
             return
         try:
-            winsound.PlaySound(str(self.files[name]),
-                               winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            if MAC:
+                import subprocess
+                self.stop()
+                self.proc = subprocess.Popen(["afplay", str(self.files[name])],
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif winsound is not None:
+                winsound.PlaySound(str(self.files[name]),
+                                   winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except Exception:
+            pass
+
+    def stop(self):
+        try:
+            if self.proc is not None and self.proc.poll() is None:
+                self.proc.terminate()
+            elif winsound is not None:
+                winsound.PlaySound(None, 0)
         except Exception:
             pass
 
@@ -527,8 +607,23 @@ def make_icon(coat):
 
 
 def _win_keep_on_top(widget):
-    """Re-assert always-on-top without stealing focus (Windows can push tool windows down)."""
-    if sys.platform != "win32" or not widget.isVisible():
+    """Re-assert always-on-top without stealing focus (Windows can push tool windows down).
+    On macOS: show on every desktop (Space) and next to full-screen apps."""
+    if not widget.isVisible():
+        return
+    if MAC:
+        try:
+            import objc
+            import ctypes
+            view = objc.objc_object(c_void_p=ctypes.c_void_p(int(widget.winId())))   # the NSView
+            win = view.window()
+            if win is not None:
+                win.setCollectionBehavior_(1 | 16 | 64 | 256)   # all Spaces, stationary, no cycling, fullscreen aux
+                win.setHidesOnDeactivate_(False)
+        except Exception:
+            pass
+        return
+    if sys.platform != "win32":
         return
     try:
         import ctypes
@@ -573,19 +668,60 @@ if sys.platform == "win32":
     _k32.CloseHandle.argtypes = [W.HANDLE]
 
 
+MAC_QUARTZ = None
+_cg = None
+if MAC:
+    try:
+        import Quartz as MAC_QUARTZ          # pip install pyobjc-framework-Quartz
+    except Exception:
+        MAC_QUARTZ = None
+    try:
+        import ctypes
+        _cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        _cg.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
+        _cg.CGEventSourceSecondsSinceLastEventType.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+    except Exception:
+        _cg = None
+
+
+def mac_windows(own_pid):
+    """Normal app windows on screen, front-most first: [(window id, owner pid, (l, t, r, b))] in points.
+    Only positions and sizes are read (no titles or contents, so no Screen Recording permission)."""
+    if MAC_QUARTZ is None:
+        return []
+    Q = MAC_QUARTZ
+    infos = Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
+                                         Q.kCGNullWindowID) or []
+    out = []
+    for w in infos:
+        if int(w.get("kCGWindowLayer", 1)) != 0 or float(w.get("kCGWindowAlpha", 1)) < 0.1:
+            continue
+        pid = int(w.get("kCGWindowOwnerPID", 0))
+        if pid == own_pid:
+            continue
+        b = w.get("kCGWindowBounds") or {}
+        x, y = float(b.get("X", 0)), float(b.get("Y", 0))
+        ww, hh = float(b.get("Width", 0)), float(b.get("Height", 0))
+        if ww >= 120 and hh >= 50:
+            out.append((int(w.get("kCGWindowNumber", 0)), pid, (x, y, x + ww, y + hh)))
+    return out
+
+
 class World:
     SKIP_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW",
                     "Windows.UI.Core.CoreWindow", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"}
 
     def __init__(self, own_pid):
         self.own_pid = own_pid
-        self.ok = sys.platform == "win32"
+        self.ok = sys.platform == "win32" or (MAC and MAC_QUARTZ is not None)
         self.rects = {}
         self.icons = []
         self.platforms = []
 
     # -- windows -------------------------------------------------------
     def _windows(self):
+        if MAC:
+            return [(wid, rc) for wid, _, rc in mac_windows(self.own_pid)]
         out = []
         cls = ctypes.create_unicode_buffer(80)
         pid = W.DWORD()
@@ -635,6 +771,8 @@ class World:
         return _u32.FindWindowExW(defview, None, "SysListView32", None) if defview else None
 
     def _icons(self):
+        if MAC:
+            return []          # Finder desktop icons can't be located
         lv = self._desktop_listview()
         if not lv or not _u32.IsWindowVisible(lv):
             return []
@@ -669,31 +807,38 @@ class World:
         return icons
 
     # -- platforms -----------------------------------------------------
-    def refresh(self, area, dpr, s, with_icons):
-        """Rebuild the list of platforms. Returns {hwnd: (dx, dy)} for windows that moved."""
-        ground = area.bottom() + 1
-        left, right = area.left(), area.right() + 1
-        plats = [dict(kind="ground", key="ground", y=ground, x1=left, x2=right)]
-        if not self.ok:
-            self.platforms = plats
-            return {}
-        try:
-            wins = [(h, tuple(v / dpr for v in rc)) for h, rc in self._windows()]
-        except Exception:
-            wins = []
-        if with_icons:
+    def refresh(self, screens, s, with_icons):
+        """Rebuild the list of platforms on every monitor. Returns {window key: (dx, dy)} for windows that moved."""
+        wins, moved, rects, plats = [], {}, {}, []
+        if self.ok:
             try:
-                self.icons = [tuple(v / dpr for v in rc) for rc in self._icons()]
+                wins = self._windows()
             except Exception:
-                self.icons = []
-        moved, rects = {}, {}
-        for h, rc in wins:
-            old = self.rects.get(h)
-            if old and (old[0] != rc[0] or old[1] != rc[1]):
-                moved[h] = (rc[0] - old[0], rc[1] - old[1])
-            rects[h] = rc
+                wins = []
+            if with_icons:
+                try:
+                    self.icons = self._icons()
+                except Exception:
+                    self.icons = []
+        for scr in screens:
+            mine = [((h, scr.idx), scr.to_logical(rc)) for h, rc in wins]
+            icons = [scr.to_logical(rc) for rc in self.icons]
+            for key, rc in mine:
+                old = self.rects.get(key)
+                if old and (old[0] != rc[0] or old[1] != rc[1]):
+                    moved[key] = (rc[0] - old[0], rc[1] - old[1])
+                rects[key] = rc
+            self._add_platforms(plats, scr, mine, icons, s)
         self.rects = rects
-        top_limit = area.top() + 95 * s
+        self.platforms = plats
+        return moved
+
+    @staticmethod
+    def _add_platforms(plats, scr, wins, icons, s):
+        ground = scr.ground
+        left, right = scr.area.left(), scr.area.right() + 1
+        top_limit = scr.area.top() + 95 * s
+        plats.append(dict(kind="ground", key=("ground", scr.idx), scr=scr.idx, y=ground, x1=left, x2=right))
 
         def visible(y, x1, x2, above):
             segs = [(max(x1, left), min(x2, right))]
@@ -713,16 +858,14 @@ class World:
                         break
             return [(a, c) for a, c in segs if c - a >= 30 * s]
 
-        for i, (h, (l, t, r, b)) in enumerate(wins):
+        for i, (key, (l, t, r, b)) in enumerate(wins):
             if top_limit <= t <= ground - 40 * s:
                 for a, c in visible(t, l + 4, r - 4, wins[:i]):
-                    plats.append(dict(kind="window", key=h, y=t, x1=a, x2=c))
-        for j, (l, t, r, b) in enumerate(self.icons):
+                    plats.append(dict(kind="window", key=key, scr=scr.idx, y=t, x1=a, x2=c))
+        for j, (l, t, r, b) in enumerate(icons):
             if top_limit <= t <= ground - 20 * s:
                 for a, c in visible(t, l + 4, r - 4, wins):
-                    plats.append(dict(kind="icon", key=("icon", j), y=t, x1=a, x2=c))
-        self.platforms = plats
-        return moved
+                    plats.append(dict(kind="icon", key=("icon", j), scr=scr.idx, y=t, x1=a, x2=c))
 
     def support(self, x, y, prefer=None):
         found = None
@@ -763,7 +906,7 @@ class Wellbeing:
     BREAK_IDLE = 180          # 3 minutes without touching keyboard/mouse = you're on a break
 
     def __init__(self):
-        self.ok = sys.platform == "win32"
+        self.ok = sys.platform == "win32" or (MAC and _cg is not None)
         now = time.monotonic()
         self.hist = deque()   # (time, had_input, switched_app) - one sample per second, last 10 min
         self.work_start = now
@@ -778,6 +921,8 @@ class Wellbeing:
     def idle_seconds(self):
         if not self.ok:
             return 0.0
+        if MAC:   # seconds since the last keyboard / mouse / trackpad event
+            return float(_cg.CGEventSourceSecondsSinceLastEventType(1, 0xFFFFFFFF))
         lii = _LASTINPUTINFO(ctypes.sizeof(_LASTINPUTINFO), 0)
         if not _u32.GetLastInputInfo(ctypes.byref(lii)):
             return 0.0
@@ -788,7 +933,7 @@ class Wellbeing:
         dt = min(5.0, now - self.last_poll)
         self.last_poll = now
         idle = self.idle_seconds()
-        fg = _u32.GetForegroundWindow() if self.ok else None
+        fg, full = self.foreground() if self.ok else (None, False)
         switched = bool(fg and self.last_fg and fg != self.last_fg)
         if fg:
             self.last_fg = fg
@@ -810,15 +955,28 @@ class Wellbeing:
             self.work_start = now - idle
             self.break_start = None
         # don't interrupt presentations, videos or games
-        self.fullscreen = False
-        if self.ok and fg:
-            rc = W.RECT()
-            _u32.GetWindowRect(fg, ctypes.byref(rc))
-            sw, sh = _u32.GetSystemMetrics(0), _u32.GetSystemMetrics(1)
-            cls = ctypes.create_unicode_buffer(40)
-            _u32.GetClassNameW(fg, cls, 40)
-            if cls.value not in ("Progman", "WorkerW") and rc.left <= 0 and rc.top <= 0 and rc.right >= sw and rc.bottom >= sh:
-                self.fullscreen = True
+        self.fullscreen = full
+
+    def foreground(self):
+        """(something identifying the active app/window, is it full-screen?)"""
+        if MAC:
+            wins = mac_windows(os.getpid())
+            if not wins:
+                return None, False
+            _, pid, (l, t, r, b) = wins[0]
+            return pid, any(l <= n[0] and t <= n[1] and r >= n[2] and b >= n[3]
+                            for n in (scr.native for scr in all_screens()))
+        fg = _u32.GetForegroundWindow()
+        if not fg:
+            return None, False
+        rc = W.RECT()
+        _u32.GetWindowRect(fg, ctypes.byref(rc))
+        cls = ctypes.create_unicode_buffer(40)
+        _u32.GetClassNameW(fg, cls, 40)
+        full = cls.value not in ("Progman", "WorkerW") and any(
+            rc.left <= n[0] and rc.top <= n[1] and rc.right >= n[2] and rc.bottom >= n[3]
+            for n in (scr.native for scr in all_screens()))
+        return fg, full
 
     def metrics(self):
         now = time.monotonic()
@@ -862,6 +1020,8 @@ class Bubble(QWidget):
 
     def __init__(self, on_click):
         super().__init__(None, OVERLAY_FLAGS)
+        if MAC:   # tool windows would otherwise vanish whenever another app is active
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.on_click = on_click
@@ -871,9 +1031,9 @@ class Bubble(QWidget):
         self.expire = 0.0
         self.breath_start = 0.0
         self.tail_x = 20
-        self.font = QFont("Segoe UI", 10)
-        self.small = QFont("Segoe UI", 8)
-        self.big = QFont("Segoe UI", 12, QFont.Weight.DemiBold)
+        self.font = QFont(UI_FONT, 10)
+        self.small = QFont(UI_FONT, 8)
+        self.big = QFont(UI_FONT, 12, QFont.Weight.DemiBold)
 
     def say(self, text, seconds=8.0, tag=None):
         self.mode, self.text, self.tag = "talk", text, tag
@@ -961,12 +1121,15 @@ class Bubble(QWidget):
 
 
 # --------------------------------------------------------------------------- the cat
-class Cat(QWidget):
+class Cat(Friends, QWidget):
+    HAPPY_SOUND = "purr"
     BASE_W, BASE_H, FOOT = 190, 170, 8
     CALM_STATES = {"sit", "sleep", "relax", "groom", "petted", "remind"}
 
     def __init__(self, app, settings):
         super().__init__(None, OVERLAY_FLAGS)
+        if MAC:   # tool windows would otherwise vanish whenever another app is active
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.app = app
         self.settings = settings
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -979,7 +1142,7 @@ class Cat(QWidget):
         self.scale_ = float(settings["size"])
         self.apply_size()
 
-        r = self.area()
+        r = QGuiApplication.primaryScreen().availableGeometry()
         self.x = random.uniform(r.left() + 200, max(r.left() + 201, r.right() - 200))
         self.y = r.bottom() + 1 - 260
         self.vx = self.vy = 0.0
@@ -1016,7 +1179,10 @@ class Cat(QWidget):
         self.last_care = time.monotonic()
         self.last_relax_invite = time.monotonic()
         self.strain = 0
-        self.world.refresh(r, QGuiApplication.primaryScreen().devicePixelRatio(), self.scale_, True)
+        self.world.refresh(all_screens(), self.scale_, True)
+        self.travel_to = None
+        self.init_friends("cat", CAT_NAME, 50,
+                          dict(idle=SIT, walk=STAND, run=RUN, swipe=PLAY, hop=JUMP, crouch=CROUCH, leap=LEAP, cheer=STRETCH, down=CURL))
 
         self.clock = QElapsedTimer()
         self.clock.start()
@@ -1045,7 +1211,8 @@ class Cat(QWidget):
 
     # ----------------------------------------------------------------- helpers
     def area(self):
-        return QGuiApplication.primaryScreen().availableGeometry()
+        """The usable part of the monitor she is on."""
+        return self.cur_scr().area
 
     def apply_size(self):
         self.setFixedSize(int(self.BASE_W * self.scale_), int(self.BASE_H * self.scale_))
@@ -1066,7 +1233,7 @@ class Cat(QWidget):
         self.mouth_t = 0.45
         self.sounds.play("mew")
 
-    AIR = ("fall", "chase", "drag", "jump")
+    AIR = ("fall", "chase", "drag", "jump", "duo")
 
     def plat_range(self):
         """Walkable x-range on the current platform (inside the screen)."""
@@ -1082,6 +1249,7 @@ class Cat(QWidget):
 
     def set_state(self, name, dur=None):
         self.state, self.st_t, self.dur = name, 0.0, dur
+        self.travel_to = None
         s = self.scale_
         lo, hi = self.plat_range()
         if name == "walk":
@@ -1116,7 +1284,8 @@ class Cat(QWidget):
         """Leap onto another window, a desktop icon or back down to the taskbar."""
         s = self.scale_
         cur = self.plat["key"] if self.plat else None
-        plats = [p for p in self.world.platforms if p["key"] != cur]
+        here = self.cur_scr().idx
+        plats = [p for p in self.world.platforms if p["key"] != cur and p["scr"] == here]
         if icons_only:
             plats = [p for p in plats if p["kind"] == "icon"]
             plats.sort(key=lambda p: abs((p["x1"] + p["x2"]) / 2 - self.x) + abs(p["y"] - self.y))
@@ -1149,6 +1318,8 @@ class Cat(QWidget):
         prev = self.state
         if prev == "sleep":
             return self.set_state("stretch", 3.0)
+        if prev == "run" and self.travel_to is not None:
+            return self.leap_to_screen(self.travel_to)
         if prev == "run":
             return self.set_state("sit", random.uniform(2, 4))
         on_icon = self.plat and self.plat["kind"] == "icon"
@@ -1158,11 +1329,15 @@ class Cat(QWidget):
         width = hi - lo
         options = [("walk", 28 if width > 120 * s else 0), ("sit", 16), ("groom", 10),
                    ("stretch", 6), ("sleep", 8), ("run", 8 if width > 400 * s else 0),
-                   ("chase", 4), ("jump", 26)]
+                   ("chase", 4), ("jump", 26), ("travel", 9 if len(all_screens()) > 1 else 0)]
         if self.strain >= 55:                         # the cat gets sleepy when you're tired
             options = [(n, w * 2.5 if n in ("sleep", "stretch") else w) for n, w in options]
         options = [(n, w) for n, w in options if w > 0 and (n != prev or n in ("walk", "sit", "jump"))]
         pick = random.choices([n for n, _ in options], [w for _, w in options])[0]
+        if pick == "travel":
+            if self.travel():
+                return
+            pick = "sit"
         if pick == "jump":
             if self.jump_somewhere():
                 return
@@ -1187,6 +1362,10 @@ class Cat(QWidget):
                 self.wellbeing_tick()
             except Exception as e:
                 print("wellbeing check failed:", e)
+        try:
+            self.friends_tick()
+        except Exception as e:
+            print("friends check failed:", e)
         if not self.isVisible():
             if self.timer.interval() != 500:
                 self.timer.setInterval(500)
@@ -1198,7 +1377,7 @@ class Cat(QWidget):
             icons = now - self.icons_t > 2.0
             if icons:
                 self.icons_t = now
-            moved = self.world.refresh(r, QGuiApplication.primaryScreen().devicePixelRatio(), self.scale_, icons)
+            moved = self.world.refresh(all_screens(), self.scale_, icons)
             # ride along when the window we're sitting on is moved
             if self.plat and self.plat["kind"] == "window" and self.plat["key"] in moved and self.state not in self.AIR:
                 dx, dy = moved[self.plat["key"]]
@@ -1229,14 +1408,21 @@ class Cat(QWidget):
         ground = r.bottom() + 1
         left, right = r.left() + 30 * s, r.right() - 30 * s
         prev_y = self.y
+        scr = self.cur_scr()
         self.vy += 2200 * s * dt
         self.y += self.vy * dt
         self.x += self.vx * dt
         self.vx *= max(0.0, 1 - 1.2 * dt)
-        if self.x < left:
-            self.x, self.vx = left, abs(self.vx) * 0.5
-        elif self.x > right:
-            self.x, self.vx = right, -abs(self.vx) * 0.5
+        side = -1 if self.x < left else 1 if self.x > right else 0
+        if side:
+            o = neighbour(scr, side, self.y)
+            if o is None:                            # edge of the desktop: bounce
+                self.x, self.vx = (left if side < 0 else right), -side * abs(self.vx) * 0.5
+            elif not scr.geo.left() <= self.x <= scr.geo.right():
+                ny = scr.native[1] + (self.y - scr.geo.top()) * scr.dpr      # fly on to the next monitor
+                self.x = o.geo.left() + 1 if side > 0 else o.geo.right() - 1
+                self.y = prev_y = o.geo.top() + (ny - o.native[1]) / o.dpr
+                ground = o.ground
         land = self.world.landing(prev_y, self.y, self.x) if self.vy >= 0 else None
         if land:
             self.plat = land
@@ -1261,11 +1447,11 @@ class Cat(QWidget):
         # stay on screen, and check we still have something under our paws
         airborne = False
         if not self.dragging:
-            self.x = max(left, min(right, self.x))
             if st not in self.AIR:
+                self.x = max(left, min(right, self.x))
                 p = self.world.support(self.x, self.y, self.plat["key"] if self.plat else None)
                 if p is None and self.y > ground - 2:
-                    p = self.world.platforms[0] if self.world.platforms else None
+                    p = next((g for g in self.world.platforms if g["key"] == ("ground", self.cur_scr().idx)), None)
                 if p is None:                       # window closed / moved / covered -> fall
                     airborne = True
                     if st not in ("relax", "petted"):
@@ -1296,8 +1482,9 @@ class Cat(QWidget):
                 self.facing = 1
             elif c.x() < self.x - 25 * s:
                 self.facing = -1
-            tx = max(left, min(right, c.x() - self.facing * 40 * s))
-            ty = max(r.top() + 110 * s, min(ground, c.y() + 34 * s))
+            cs = screen_at(c.x(), c.y())              # follow the mouse onto any monitor
+            tx = max(cs.area.left() + 30 * s, min(cs.area.right() - 30 * s, c.x() - self.facing * 40 * s))
+            ty = max(cs.area.top() + 110 * s, min(cs.ground, c.y() + 34 * s))
             dx, dy = tx - self.x, ty - self.y
             dist = math.hypot(dx, dy)
             self.chase_close = dist < 16 * s
@@ -1336,10 +1523,12 @@ class Cat(QWidget):
                     self.meow()
         elif st == "drag":
             c = QCursor.pos()
-            nx, ny = c.x() - self.grab_off[0], min(ground, c.y() - self.grab_off[1])
+            nx, ny = c.x() - self.grab_off[0], min(screen_at(c.x(), c.y()).ground, c.y() - self.grab_off[1])
             self.drag_hist.append((self.t, nx, ny))
             self.drag_hist = self.drag_hist[-6:]
             self.x, self.y = nx, ny
+        elif st == "duo":
+            speed = self.duo_move(dt)
         elif st == "relax":
             if airborne:
                 self.apply_gravity(dt, r)
@@ -1378,7 +1567,7 @@ class Cat(QWidget):
 
         # gentle reminders
         mins = self.settings["reminder_minutes"]
-        if (mins and not self.paused and st not in ("relax", "drag", "fall", "remind", "chase", "jump")
+        if (mins and not self.paused and st not in ("relax", "drag", "fall", "remind", "chase", "jump", "duo")
                 and not self.bubble.mode and not self.well.fullscreen
                 and time.monotonic() - self.last_remind > mins * 60):
             self.remind()
@@ -1398,7 +1587,9 @@ class Cat(QWidget):
 
     def update_pose(self, dt):
         st = self.state
-        if st in ("walk",):
+        if st == "duo":
+            target = self.duo_poses[self.duo_pose]
+        elif st in ("walk",):
             target = STAND
         elif st == "run":
             target = RUN
@@ -1512,7 +1703,9 @@ class Cat(QWidget):
         p.restore()
         for pt in self.particles:
             a = max(0.0, 1 - pt["age"] / pt["life"])
-            if pt["kind"] == "heart":
+            if pt["kind"] in ("star", "dust"):
+                friends.draw_particle(p, pt, a)
+            elif pt["kind"] == "heart":
                 sz = 5 + pt["age"] * 2
                 col = QColor("#FF6F91")
                 col.setAlpha(int(230 * a))
@@ -1521,7 +1714,7 @@ class Cat(QWidget):
                 p.drawPath(heart_path(pt["x"], pt["y"], sz))
             else:
                 path = QPainterPath()
-                path.addText(QPointF(pt["x"], pt["y"]), QFont("Segoe UI", int(8 + pt["age"] * 4), QFont.Weight.Black), "z")
+                path.addText(QPointF(pt["x"], pt["y"]), QFont(UI_FONT, int(8 + pt["age"] * 4), QFont.Weight.Black), "z")
                 fill = QColor("#FFFFFF")
                 fill.setAlpha(int(235 * a))
                 p.setPen(_pen("#3B3F5C", 1.6, int(220 * a)))
@@ -1531,6 +1724,9 @@ class Cat(QWidget):
 
     # ----------------------------------------------------------------- mouse
     def mousePressEvent(self, e):
+        if MAC and e.button() == Qt.MouseButton.LeftButton and e.modifiers() & Qt.KeyboardModifier.MetaModifier:
+            self.menu.exec(e.globalPosition().toPoint())      # Ctrl+click on a Mac
+            return
         if e.button() == Qt.MouseButton.LeftButton:
             self.press_pos = e.globalPosition()
             self.dragging = False
@@ -1618,7 +1814,7 @@ class Cat(QWidget):
         if self.tray and int(now) % 15 == 0:
             self.tray.setToolTip(f"Cat Helper - {CAT_NAME}\nTiredness: {self.strain}/100 ({w.level(self.strain)})")
         events, w.events = w.events, []
-        busy = (self.paused or not self.isVisible() or self.state in ("relax", "drag")
+        busy = (self.paused or not self.isVisible() or self.state in ("relax", "drag", "duo")
                 or self.bubble.mode or w.fullscreen)
         for kind, secs in events:
             if kind == "back":
@@ -1724,6 +1920,22 @@ class Cat(QWidget):
         a = QAction("Stretch with me", m)
         a.triggered.connect(lambda: self.do_if_free("stretch", 3.0))
         m.addAction(a)
+        fr = m.addMenu("Friends")
+        for act, label in (("dance", "Dance together"), ("tag", "Play tag"), ("fight", "Fight!")):
+            a = QAction(label, fr)
+            a.triggered.connect(lambda _=False, v=act: self.play_with_friend(v))
+            fr.addAction(a)
+        fr.addSeparator()
+        a = QAction("Add another cat", fr)
+        a.triggered.connect(self.add_another)
+        fr.addAction(a)
+        a = QAction("Play with other pets", fr, checkable=True)
+        a.setChecked(self.settings["friends"])
+        a.triggered.connect(self.set_friends)
+        fr.addAction(a)
+        a = QAction("Go to the other screen", m)
+        a.triggered.connect(self.go_other_screen)
+        m.addAction(a)
         m.addSeparator()
 
         rem = m.addMenu("Reminders")
@@ -1786,7 +1998,7 @@ class Cat(QWidget):
         self.act_hide = QAction("Hide cat", m)
         self.act_hide.triggered.connect(self.toggle_visible)
         m.addAction(self.act_hide)
-        self.act_startup = QAction("Start with Windows", m, checkable=True)
+        self.act_startup = QAction("Start at login" if MAC else "Start with Windows", m, checkable=True)
         self.act_startup.setChecked(startup_enabled())
         self.act_startup.triggered.connect(self.set_startup)
         m.addAction(self.act_startup)
@@ -1816,12 +2028,27 @@ class Cat(QWidget):
         self.last_remind = time.monotonic()
         save_settings(self.settings)
 
+    def add_another(self):
+        if sum(p.get("kind") == self.kind for p in self.peers.values()) >= len(NAMES) - 1:
+            return self.say(f"{len(NAMES)} of us is plenty!", 3)
+        try:
+            start_another()
+            self.say("A friend is on the way!", 3)
+        except Exception as e:
+            print("Could not start another:", e)
+
+    def set_friends(self, on):
+        self.settings["friends"] = on
+        save_settings(self.settings)
+        if not on:
+            self.end_duo(quiet=True)
+
     def set_muted(self, on):
         self.sounds.muted = on
         self.settings["muted"] = on
         save_settings(self.settings)
-        if on and winsound:
-            winsound.PlaySound(None, 0)
+        if on:
+            self.sounds.stop()
 
     def set_paused(self, on):
         self.paused = on
@@ -1867,12 +2094,12 @@ class Cat(QWidget):
             self.say("I'm back!", 2.5)
 
     def tray_clicked(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger and not MAC:   # on a Mac the click opens the menu
             self.toggle_visible()
 
     def quit(self):
-        if winsound:
-            winsound.PlaySound(None, 0)
+        self.board.leave()
+        self.sounds.stop()
         if self.tray:
             self.tray.hide()
         self.app.quit()
@@ -1881,14 +2108,25 @@ class Cat(QWidget):
 def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)   # Ctrl+C / PyCharm stop button closes it
     app = QApplication(sys.argv)
+    if MAC:
+        try:
+            from AppKit import NSApplication
+            NSApplication.sharedApplication().setActivationPolicy_(1)   # accessory: menu bar only, no Dock icon
+        except Exception:
+            pass
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Cat Helper")
-    app.setWindowIcon(make_icon(load_settings()["coat"]))
-    lock = QLockFile(QDir.tempPath() + "/cat_helper.lock")
-    lock.setStaleLockTime(0)
-    if not lock.tryLock(100):
-        print("Cat Helper is already running (look for the cat on your taskbar or the tray icon).")
+    # several copies may run at once; each one holds its own numbered lock
+    for n in range(len(NAMES)):
+        lock = QLockFile(QDir.tempPath() + (f"/cat_helper_{n + 1}.lock" if n else "/cat_helper.lock"))
+        lock.setStaleLockTime(0)
+        if lock.tryLock(0):
+            use_copy(n)
+            break
+    else:
+        print(f"Cat Helper: {len(NAMES)} are already running.")
         return 0
+    app.setWindowIcon(make_icon(load_settings()["coat"]))
     cat = Cat(app, load_settings())
     code = app.exec()
     lock.unlock()
